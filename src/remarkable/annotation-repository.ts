@@ -6,7 +6,7 @@ import {
   TFile,
 } from "obsidian";
 import { AnnotationSnapshot, digest, SourceItem, UUID } from "./cloud";
-import { AnnotatedPage, parseAnnotations, quoteLines } from "./annotations";
+import { AnnotatedPage, highlightLines, parseAnnotations, quoteLines } from "./annotations";
 import { pageOrder } from "./model";
 // These markers and the folio-annotation-* fields are the persisted note format.
 const START = "<!-- folio-annotations:start -->";
@@ -324,21 +324,24 @@ export class AnnotationRepository {
     assets: Asset[],
   ): Promise<string> {
     const lines = [`### Page ${page.page}`];
-    for (const quote of page.quotes) lines.push(quoteLines(quote));
+    for (const quote of page.quotes) lines.push(highlightLines(quote));
+    if (!page.quotes.length && page.ink?.hasMarker)
+      lines.push("*Highlighted text is not available from reMarkable.*");
     if (page.text) lines.push("**Typed note**", quoteLines(page.text));
-    if (page.svg) {
+    const svg = page.ink?.svg;
+    if (svg) {
       this.assertActive();
-      const hash = await digest(page.svg);
+      const hash = await digest(svg);
       const path = `${this.root}/Ink/${id}-${page.id}-${hash}.svg`;
       await this.folders(`${this.root}/Ink`);
       const existing = this.app.vault.getAbstractFileByPath(path);
       if (existing) {
         if (
           !(existing instanceof TFile) ||
-          (await this.app.vault.read(existing)) !== page.svg
+          (await this.app.vault.read(existing)) !== svg
         )
           throw new AnnotationConflict();
-      } else await this.app.vault.create(path, page.svg);
+      } else await this.app.vault.create(path, svg);
       assets.push({ path, hash });
       lines.push(
         `![[${path}]]`,

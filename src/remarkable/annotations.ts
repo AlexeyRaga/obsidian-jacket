@@ -3,6 +3,8 @@ import { parseV5, RmLine, VERSION_PREFIX, HEADER_LENGTH } from "./parser/rm5";
 import {
   parseRmScene,
   RmBlock,
+  GlyphRange,
+  Rectangle,
   RmV6Line,
   SceneItem,
   CrdtId,
@@ -10,12 +12,29 @@ import {
   RmSceneItem,
   crdtKey,
 } from "./parser/rm6";
+import { rmColors } from "./parser/codes";
+const highlightColors = [
+  "yellow", "green", "pink", "blue", "red", "cyan", "magenta", "gray",
+] as const;
+type HighlightColor = (typeof highlightColors)[number];
+export interface HighlightQuote {
+  text: string;
+  color?: HighlightColor;
+}
+function namedHighlight(code: unknown): HighlightColor | undefined {
+  const name = typeof code === "number" ? rmColors[code] : undefined;
+  return highlightColors.find((color) => color === name);
+}
 export interface AnnotatedPage {
   id: string;
   page: number;
-  quotes: string[];
+  quotes: HighlightQuote[];
   text: string;
+  ink?: RenderedInk;
+}
+interface RenderedInk {
   svg?: string;
+  hasMarker: boolean;
 }
 type Stroke = RmLine | RmV6Line;
 const MAX_ITEMS = 100000;
@@ -129,8 +148,63 @@ export function typedText(items: SceneItem<RmV6TextValue>[]): string {
     .join("")
     .trim();
 }
+/** Page-width wraps are not paragraph breaks in a text selection. */
+function reflowHighlight(text: string): string {
+  const paragraphs: string[] = [];
+  let lines: string[] = [];
+  for (const raw of text.split(/\r\n?|\n/)) {
+    const line = raw.trim();
+    if (line) lines.push(line);
+    else if (lines.length) {
+      paragraphs.push(lines.join(" "));
+      lines = [];
+    }
+  }
+  if (lines.length) paragraphs.push(lines.join(" "));
+  return paragraphs.join("\n\n");
+}
+function validRect(rect?: Rectangle): rect is Rectangle {
+  return (
+    !!rect &&
+    [rect.x, rect.y, rect.w, rect.h].every(Number.isFinite) &&
+    rect.w > 0 && rect.h > 0
+  );
+}
+function isWrappedContinuation(a: GlyphRange, b: GlyphRange): boolean {
+  // Geometry alone cannot distinguish a wrap from another nearby selection.
+  // reMarkable may count 1–2 line-boundary characters it omits from the text.
+  if (
+    a.start === undefined ||
+    b.start === undefined ||
+    !Number.isSafeInteger(a.start) ||
+    !Number.isSafeInteger(b.start) ||
+    a.start < 0 ||
+    a.length !== a.text.length ||
+    b.length !== b.text.length ||
+    a.color !== b.color ||
+    a.colorRgba !== b.colorRgba
+  )
+    return false;
+  const last = a.rectangles[a.rectangles.length - 1];
+  const first = b.rectangles[0];
+  if (!validRect(last) || !validRect(first)) return false;
+  const step = first.y - last.y;
+  const height = Math.max(last.h, first.h);
+  if (step < height * 0.8 || step > height * 1.8 || first.x >= last.x + last.w)
+    return false;
+  const gap = b.start - (a.start + a.length);
+  if (gap === 0) return true;
+  // For a short gap, require a return to the left on the next line and a
+  // lowercase continuation, not a new sentence. Never supply missing letters.
+  return (
+    gap > 0 && gap <= 2 &&
+    first.x <= last.x &&
+    /^\p{Ll}/u.test(b.text.trimStart()) &&
+    !/[.!?。！？][”’"')\]]*$/u.test(a.text.trimEnd())
+  );
+}
 function resolveScene(blocks: readonly RmBlock[]): {
-  quotes: string[];
+  quotes: HighlightQuote[];
   text: string;
   strokes: Stroke[];
 } {
@@ -188,7 +262,7 @@ function resolveScene(blocks: readonly RmBlock[]): {
       throw new Error("Duplicate scene item state.");
     groups.get(key)!.set(id, item);
   }
-  const quotes: string[] = [],
+  const quotes: HighlightQuote[] = [],
     strokes: Stroke[] = [];
   const visiting = new Set<string>();
   const walk = (key: string, depth: number) => {
@@ -197,6 +271,17 @@ function resolveScene(blocks: readonly RmBlock[]): {
     if (visible.get(key) === false) return;
     visiting.add(key);
     const children = ordered([...(groups.get(key)?.values() || [])]);
+    let previous: GlyphRange | undefined;
+    let fragments: string[] = [];
+    const flush = () => {
+      if (previous && fragments.length)
+        quotes.push({
+          text: fragments.join(" "),
+          color: namedHighlight(previous.color),
+        });
+      previous = undefined;
+      fragments = [];
+    };
     for (const item of children) {
       if (
         item.deletedLength ||
@@ -205,10 +290,21 @@ function resolveScene(blocks: readonly RmBlock[]): {
       )
         continue;
       const value = item.value;
-      if (value.kind === "layer") walk(crdtKey(value.layer.id), depth + 1);
-      else if (value.kind === "line") strokes.push(value.line);
-      else if (value.glyph.text.trim()) quotes.push(value.glyph.text.trim());
+      if (value.kind === "layer") {
+        flush();
+        walk(crdtKey(value.layer.id), depth + 1);
+      } else if (value.kind === "line") strokes.push(value.line);
+      else {
+        const text = reflowHighlight(value.glyph.text);
+        if (!text || !previous || !isWrappedContinuation(previous, value.glyph))
+          flush();
+        if (text) {
+          fragments.push(text);
+          previous = value.glyph;
+        }
+      }
     }
+    flush();
     visiting.delete(key);
   };
   walk("0:1", 0);
@@ -229,7 +325,7 @@ const colors: Record<number, string> = {
   12: "#d45ac9",
   13: "#fbe728",
 };
-export function inkSvg(strokes: Stroke[]): string | undefined {
+export function renderInk(strokes: Stroke[]): RenderedInk | undefined {
   if (!strokes.length) return;
   // A residual eraser-only file contains no visible ink. Preserve strict handling
   // when an eraser coexists with drawn strokes: skipping it could revive erased ink.
@@ -261,6 +357,7 @@ export function inkSvg(strokes: Stroke[]): string | undefined {
     color: string;
     opacity: number;
   }[] = [];
+  let hasMarker = false;
   let pointsCount = 0;
   for (const s of strokes) {
     const tool = "tool" in s ? s.tool : s.brushType;
@@ -290,7 +387,7 @@ export function inkSvg(strokes: Stroke[]): string | undefined {
     if (!Number.isFinite(rawWidth))
       throw new Error("Invalid handwriting width.");
     let color = colors[s.color] || "#151515";
-    let opacity = highlighter ? 0.4 : 1;
+    let opacity = 1;
     if ("colorRgba" in s && s.colorRgba !== undefined) {
       if (!Number.isInteger(s.colorRgba))
         throw new Error("Invalid handwriting color.");
@@ -298,14 +395,18 @@ export function inkSvg(strokes: Stroke[]): string | undefined {
       opacity = (s.colorRgba >>> 24) / 255;
       if (opacity === 0) continue;
     }
+    if (highlighter) {
+      hasMarker = true;
+      continue;
+    }
     lines.push({
       points,
-      width: Math.min(highlighter ? 90 : 24, Math.max(1, rawWidth)),
+      width: Math.min(24, Math.max(1, rawWidth)),
       color,
       opacity,
     });
   }
-  if (!lines.length) return;
+  if (!lines.length) return hasMarker ? { hasMarker } : undefined;
   let minX = Infinity,
     minY = Infinity,
     maxX = -Infinity,
@@ -320,9 +421,9 @@ export function inkSvg(strokes: Stroke[]): string | undefined {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${minX - 25} ${minY - 25} ${Math.max(50, maxX - minX + 50)} ${Math.max(50, maxY - minY + 50)}" role="img" aria-label="Handwritten annotations">${lines.map((line) => (line.points.length === 1 ? `<circle cx="${line.points[0].x}" cy="${line.points[0].y}" r="${line.width / 2}" fill="${line.color}" opacity="${line.opacity}"/>` : `<polyline points="${line.points.map((p) => `${p.x},${p.y}`).join(" ")}" fill="none" stroke="${line.color}" stroke-width="${line.width}" stroke-linecap="round" stroke-linejoin="round" opacity="${line.opacity}"/>`)).join("")}</svg>`;
   if (svg.length > 8 * 1024 * 1024)
     throw new Error("Rendered handwriting exceeds its limit.");
-  return svg;
+  return { svg, hasMarker };
 }
-function highlights(bytes: Uint8Array): string[] {
+function highlights(bytes: Uint8Array): HighlightQuote[] {
   const value = object(
     JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
   );
@@ -331,17 +432,19 @@ function highlights(bytes: Uint8Array): string[] {
   return value.highlights
     .map((group) => {
       if (!Array.isArray(group)) throw new Error("Invalid highlight group.");
-      return group
-        .map((fragment) => {
-          const item = object(fragment);
-          if (typeof item.text !== "string" || item.text.length > MAX_ITEMS)
-            throw new Error("Invalid highlight text.");
-          return item.text;
-        })
-        .join(" ")
-        .trim();
+      const fragments = group.map((fragment) => {
+        const item = object(fragment);
+        if (typeof item.text !== "string" || item.text.length > MAX_ITEMS)
+          throw new Error("Invalid highlight text.");
+        return { text: item.text, color: namedHighlight(item.color) };
+      });
+      const color = fragments[0]?.color;
+      return {
+        text: reflowHighlight(fragments.map((f) => f.text).join(" ")),
+        color: fragments.every((f) => f.color === color) ? color : undefined,
+      };
     })
-    .filter(Boolean);
+    .filter((quote) => quote.text);
 }
 export function parseAnnotations(
   files: AnnotationFile[],
@@ -354,7 +457,7 @@ export function parseAnnotations(
   for (let index = 0; index < pageIDs.length; index++) {
     const id = pageIDs[index];
     const pageFiles = byPage.get(id) || [];
-    const quotes: string[] = [];
+    const quotes: HighlightQuote[] = [];
     let text = "";
     const strokes: Stroke[] = [];
     const metadata = pageFiles.find((f) => f.kind === "page-metadata");
@@ -393,17 +496,40 @@ export function parseAnnotations(
         });
       } else throw new Error("Unsupported reMarkable annotation version.");
     }
-    const svg = inkSvg(strokes);
-    if (quotes.length || text || svg)
+    const ink = renderInk(strokes);
+    const unique = new Map<string, HighlightQuote>();
+    for (const quote of quotes) {
+      const saved = unique.get(quote.text);
+      if (!saved || (!saved.color && quote.color)) unique.set(quote.text, quote);
+    }
+    if (unique.size || text || ink)
       output.push({
         id,
         page: index + 1,
-        quotes: [...new Set(quotes)],
+        quotes: [...unique.values()],
         text,
-        ...(svg ? { svg } : {}),
+        ...(ink ? { ink } : {}),
       });
   }
   return output;
+}
+/** A generated mark with literal text; source bytes cannot supply attributes or Markdown. */
+export function highlightLines(quote: HighlightQuote): string {
+  const color = highlightColors.find((name) => name === quote.color);
+  const cls = color
+    ? `jacket-highlight jacket-highlight-${color}`
+    : "jacket-highlight";
+  return quote.text
+    .split("\n")
+    .map((line) => {
+      if (!line) return ">";
+      const literal = line.replace(
+        /[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/g,
+        (char) => `&#${char.charCodeAt(0)};`,
+      );
+      return `> <mark class="${cls}">${literal}</mark>`;
+    })
+    .join("\n");
 }
 /** Imported text is literal: no Markdown images, HTML or embeds from source text. */
 export const quoteLines = (value: string): string =>

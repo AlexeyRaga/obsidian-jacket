@@ -771,3 +771,109 @@ Prepared the 0.9.2 patch with reader matching, duplicate resolution, unlink
 and the cover feedback refinements. All 17 offline suites passed. Production
 packaging and ZIP integrity checks passed. Publication uses the existing
 tagged GitHub Actions workflow.
+
+### Fold standalone reMarkable highlighter marks
+
+A screenshot showed imported quote text followed by a full-width marker stroke
+misleadingly described as handwriting. The importer now folds SVGs containing
+only visible highlighter strokes under `Highlighter marks`. Imported quotes,
+typed notes and source links remain separate; ink with any visible pen strokes
+stays inline. Stroke-only highlights remain available as images, without
+inventing text or fetching book content. The annotation signature revision
+refreshes existing managed blocks on the next annotation sync without bypassing
+local edit checks; existing SVG bytes are reused.
+
+All 17 offline suites (34 annotation cases), the production build/type check and
+14 isolated desktop Obsidian annotation checks passed. The synthetic screenshot
+confirmed the folded marker below a visible quote; the native test also opened
+the marker image and checked narrow viewport fit. Reel baseline remains tag
+0.9.69 / `f3c873f26371080e2c50a6521ad37e522a016f49`; MIT notices unchanged.
+
+Owner authorized installation. With Obsidian closed, updated SecondBrain from
+0.9.1 to the local 0.9.2 build with the highlighter fix. Verified the exact
+plugin path, enabled state before installation, all five copied artifact hashes
+and the installed manifest. Prior plugin artifacts only are backed up in
+`/tmp/jacket-before-highlighter.2Uncb0`; settings, credentials and notes were
+not touched. The production package is `dist/jacket-0.9.2.zip`; no publication.
+Live runtime loading and the affected page's annotation refresh are pending
+until the next Obsidian launch and sync.
+
+### Reflow reMarkable text selections
+
+The owner's page 227 comparison showed wrapped selections displayed as separate
+quotes. Reflow single line breaks inside supplied text while retaining paragraph
+breaks. Join consecutive modern glyphs in the same layer only if they have
+contiguous valid text offsets, the same source color, and adjacent wrapped-line
+geometry. Keep uncertain fragments separate and never reconstruct missing text.
+Bump the annotation importer signature for a normal refresh of managed blocks.
+This change does not yet add colored text rendering or change marker handling.
+
+The production build/type check, 36 annotation tests, 14 sync integration tests,
+and 14 isolated native Obsidian annotation checks passed. A synthetic pair of
+wrapped glyphs rendered as one quote in the native view. No live installation,
+sync, or book payload requests; page 227 itself was not retested. Reel baseline
+remains tag 0.9.69 / `f3c873f26371080e2c50a6521ad37e522a016f49`; MIT notices unchanged.
+Owner authorized installation. Rebuilt `dist/jacket-0.9.2.zip` and verified
+ZIP integrity. Updated SecondBrain's local 0.9.2 build after exact-path and idle
+checks; all five installed artifact hashes verified. Native reload preserved
+settings, Reel's enabled state, and the open Jacket view. Prior plugin artifacts
+are backed up in `/tmp/jacket-before-reflow.iTGbBJ`; no settings or credentials
+copied and no manual note writes or sync triggered. The existing automatic
+annotation refresh was running after reload. Next: check the affected page
+once that refresh completes; no live content inspected or exported.
+
+### Highlight quote text instead of importing marker images
+
+The user's page 208 screenshot confirmed that the old collapsed marker section
+still existed. Remove generated `Highlighter marks` callouts and omit the
+highlighter tool from new SVGs. Known source palette colors now style the quote
+text; unspecified colors use the default mark. A marker-only page with no
+quote gets a short missing-text notice, and pen strokes still produce SVGs.
+Bumped the annotation signature so a normal sync updates unedited managed blocks.
+No legacy SVG file deletion or full book access.
+
+Production build/type check, 36 annotation tests and 14 native checks in the
+isolated vault passed; inspected the synthetic screenshot and verified native
+yellow and pink backgrounds, no marker image, and retained pen ink. No live
+installation during testing. Reel baseline remains tag 0.9.69 /
+`f3c873f26371080e2c50a6521ad37e522a016f49`; MIT notices unchanged.
+
+Owner authorized installation. Rebuilt `dist/jacket-0.9.2.zip`, checked ZIP
+integrity and verified all five copies in SecondBrain byte-for-byte. An exact-vault
+and idle guard preceded reload; settings, the open Jacket view and Reel state
+were preserved. Rollback artifacts: `/tmp/jacket-before-colored-quotes.n5vQmR`.
+No direct note or credential writes. The normal automatic annotation refresh
+started after reload; page 208 still showed the old managed block while it ran.
+
+### Muted highlight palette and short wrap gaps
+
+Page 208 showed browser-default neon yellow on unknown source color codes.
+Give fallback and all named marks muted translucent backgrounds while inheriting
+Obsidian text color. Read-only diagnostics for the three reported device pages
+used only their `.rm` data and catalog metadata, returned geometry and counts
+only, and found 1–2 omitted offsets between wrapped glyphs. Accept those short
+gaps only for aligned adjacent lines with a lowercase continuation and no
+sentence boundary, with the existing exact color and layer checks. Larger gaps
+remain separate and no missing text is synthesized. Bumped the importer signature.
+
+Production build/type check, 36 annotation tests and 15 isolated native checks
+passed. Applying the new parser to the three source pages in memory produced
+2, 1 and 3 quotes on pages 208, 223 and 227, respectively. No text, credentials,
+book payloads or catalog exports were persisted or printed. No live installation
+or note changes during these tests. Reel baseline remains 0.9.69 /
+`f3c873f26371080e2c50a6521ad37e522a016f49`; MIT notices unchanged.
+
+Owner authorized installation. Rebuilt and tested the ZIP, checked exact
+SecondBrain path and idle state, and verified all five installed artifact hashes.
+Native reload restored the open view and preserved settings and Reel state.
+Rollback artifacts: `/tmp/jacket-before-muted-quotes.n9svzQ`. Normal automatic
+annotation sync started; computed style on page 208 confirmed all existing
+highlights were already muted before the quotes were regenerated.
+
+### Jacket 0.9.3 release
+
+Prepared the annotation formatting changes as a patch release. Manifest,
+package/lock and Obsidian compatibility versions agree. All 17 offline suites,
+production build/type check, ZIP integrity and 15 native annotation checks on
+0.9.3 in the isolated Obsidian vault passed. No live-vault deployment for the
+version bump. Publication uses the existing tagged GitHub Actions workflow.

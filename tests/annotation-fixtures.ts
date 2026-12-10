@@ -80,7 +80,35 @@ export function sceneBlocks(): RmBlock[] {
 }
 export const v6 = (blocks = sceneBlocks()): Uint8Array =>
   serializeRmScene(new RmScene(blocks));
-export const v5 = (lines = true): Uint8Array =>
+export function v6Highlighter(withQuote = true, color = 3): Uint8Array {
+  const blocks = sceneBlocks().filter(
+    (b) => b.type !== "rootText" && (withQuote || b.type !== "sceneGlyphItem"),
+  );
+  const line = blocks.find((b) => b.type === "sceneLineItem")!;
+  if (line.type === "sceneLineItem")
+    line.item.value = { ...stroke, tool: 18, color };
+  if (withQuote) {
+    const glyph = blocks.find((b) => b.type === "sceneGlyphItem")!;
+    if (glyph.type === "sceneGlyphItem") {
+      const head = "A synthetic";
+      const tail = "highlighted idea.";
+      glyph.item.value = {
+        start: 0, length: head.length, color, text: head,
+        rectangles: [{ x: 80, y: 0, w: 100, h: 20 }],
+      };
+      blocks.push(block({
+        type: "sceneGlyphItem",
+        parentId: crdt(2),
+        item: envelope(5, {
+          start: head.length + 2, length: tail.length, color, text: tail,
+          rectangles: [{ x: 0, y: 25, w: 120, h: 20 }],
+        }),
+      }));
+    }
+  }
+  return v6(blocks);
+}
+export const v5 = (lines = true, brushType = 17): Uint8Array =>
   serializeRm({
     version: 5,
     layers: [
@@ -88,7 +116,7 @@ export const v5 = (lines = true): Uint8Array =>
         lines: lines
           ? [
               {
-                brushType: 17,
+                brushType,
                 color: 0,
                 brushBaseSize: 2,
                 points: [

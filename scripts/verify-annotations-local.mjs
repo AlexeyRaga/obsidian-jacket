@@ -33,12 +33,17 @@ await build({
 });
 const fixtures = await import("file:///tmp/jacket-annotation-fixtures.mjs");
 const { qaID } = fixtures;
-const file = await fixtures.annotationFile(fixtures.v6());
+const files = await Promise.all([
+  fixtures.annotationFile(fixtures.v6()),
+  fixtures.annotationFile(fixtures.v6Highlighter(true, 5), "rm", qaID(4)),
+  fixtures.annotationFile(fixtures.v6Highlighter(false), "rm", qaID(5)),
+  fixtures.annotationFile(fixtures.v6Highlighter(true, 9), "rm", qaID(6)),
+]);
 const item = {
   id: qaID(2),
   hash: "a".repeat(64),
   metadata: { visibleName: "Annotation preview", type: "DocumentType" },
-  content: { fileType: "epub", pages: [qaID(3)] },
+  content: { fileType: "epub", pages: [qaID(3), qaID(4), qaID(5), qaID(6)] },
 };
 const cardPath = "Annotation QA/Library/Annotation preview.md",
   notePath = `Books/Annotations/${qaID(2)}.md`;
@@ -59,7 +64,7 @@ await new Promise((r) => setTimeout(r, 350));
 const snapshot = {
   signature: "d".repeat(64),
   unchanged: false,
-  files: [{ ...file, bytes: Array.from(file.bytes) }],
+  files: files.map((file) => ({ ...file, bytes: Array.from(file.bytes) })),
 };
 const setup = `const p=app.plugins.plugins.jacket;const item=${JSON.stringify(item)};const snapshot=${JSON.stringify(snapshot)};snapshot.files.forEach(f=>f.bytes=new Uint8Array(f.bytes));const card=app.vault.getAbstractFileByPath(${JSON.stringify(cardPath)});`;
 check(
@@ -132,6 +137,26 @@ check(
   ),
   "Source page identity is visible and internal checksum comment stays hidden",
 );
+const marker = `const panel=document.querySelector('.jacket-annotations');const yellow=panel.querySelector('mark.jacket-highlight-yellow');const pink=panel.querySelector('mark.jacket-highlight-pink');const fallback=panel.querySelector('mark[class="jacket-highlight"]');`;
+check(
+  evaluate(
+    `${marker}return yellow?.textContent==='A synthetic highlighted idea.'&&pink?.textContent==='A synthetic highlighted idea.'&&getComputedStyle(yellow).backgroundColor!==getComputedStyle(pink).backgroundColor;`,
+  ),
+  "Wrapped quote text is continuous and displays in different source colors",
+);
+check(
+  evaluate(
+    `${marker}return !!fallback&&[fallback,yellow,pink].every(el=>getComputedStyle(el).backgroundColor.endsWith(', 0.22)'))&&getComputedStyle(fallback).color===getComputedStyle(fallback.parentElement).color;`,
+  ),
+  "Default and named marker colors are muted and keep the Obsidian text color",
+);
+check(
+  evaluate(
+    `${marker}return !panel.textContent.includes('Highlighter marks')&&panel.textContent.includes('Highlighted text is not available from reMarkable.')&&panel.querySelectorAll('img').length===1;`,
+  ),
+  "No marker image or callout; pen image and missing-text notice remain",
+);
+evaluate(`${marker}pink.scrollIntoView({block:'center'});return true;`);
 const screenshot = JSON.parse(
   cli(
     "dev:cdp",

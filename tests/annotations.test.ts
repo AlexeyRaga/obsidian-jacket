@@ -11,8 +11,9 @@ import {
 import {
   parseAnnotations,
   typedText,
-  inkSvg,
+  renderInk,
   quoteLines,
+  highlightLines,
 } from "../src/remarkable/annotations";
 import {
   AnnotationRepository,
@@ -33,6 +34,7 @@ import {
   sceneBlocks,
   v5,
   v6,
+  v6Highlighter,
   annotationFile,
 } from "./annotation-fixtures";
 const encode = (s: string) => new TextEncoder().encode(s);
@@ -51,15 +53,67 @@ const item: SourceItem = {
 async function main() {
   await test("Pinned v5 and v6 binary files parse to local strokes, highlights and typed text", async () => {
     const legacy = parseAnnotations([await annotationFile(v5())], [qaID(3)])[0];
-    assert.ok(legacy.svg?.includes("polyline"));
+    assert.ok(legacy.ink?.svg?.includes("polyline"));
     const modern = parseAnnotations([await annotationFile(v6())], [qaID(3)])[0];
     assert.equal(modern.text, "My typed reflection.");
-    assert.deepEqual(modern.quotes, ["A synthetic highlighted idea."]);
-    assert.ok(modern.svg);
+    assert.deepEqual(modern.quotes, [{ text: "A synthetic highlighted idea.", color: "yellow" }]);
+    assert.equal(modern.ink?.hasMarker, false);
+  });
+  await test("Visible marker strokes never become SVG ink in either annotation format", async () => {
+    const marker = { ...stroke, tool: 18, color: 3 };
+    assert.deepEqual(renderInk([marker, { ...stroke, points: [] }]), { hasMarker: true });
+    assert.deepEqual(renderInk([marker, stroke]), { ...renderInk([stroke]), hasMarker: true });
+    for (const bytes of [v5(true, 5), v6Highlighter(false)]) {
+      const [page] = parseAnnotations([await annotationFile(bytes)], [qaID(3)]);
+      assert.deepEqual(page.ink, { hasMarker: true });
+      assert.deepEqual(page.quotes, []);
+    }
+  });
+  await test("A selection reflows at page-width wraps but keeps paragraph breaks", async () => {
+    const [page] = parseAnnotations(
+      [await annotationFile(v6Highlighter())], [qaID(3)],
+    );
+    assert.deepEqual(page.quotes, [{ text: "A synthetic highlighted idea.", color: "yellow" }]);
+    const legacy = await annotationFile(encode(JSON.stringify({
+      highlights: [[{ text: "First line\r\n wraps here.\n\nNext paragraph." }]],
+    })), "highlights");
+    assert.deepEqual(parseAnnotations([legacy], [qaID(3)])[0].quotes, [
+      { text: "First line wraps here.\n\nNext paragraph.", color: undefined },
+    ]);
+  });
+  await test("Nearby selections with missing offsets, gaps or a different color stay separate", async () => {
+    for (const [start, end, gap, color, y, nextX] of [
+      ["An opening", "another selection.", undefined, 3, 25, 0],
+      ["An opening", "another selection.", 3, 3, 25, 0],
+      ["An opening", "another selection.", 0, 5, 25, 0],
+      ["An opening", "another selection.", 0, 3, 60, 0],
+      ["An opening", "Another selection.", 1, 3, 25, 0],
+      ["A sentence.", "another selection.", 2, 3, 25, 0],
+      ["An opening", "another selection.", 2, 3, 25, 81],
+    ] as const) {
+      const offset = gap === undefined ? undefined : start.length + gap;
+      const blocks = sceneBlocks().filter((b) => b.type !== "sceneGlyphItem");
+      for (const [i, text, from, pen, x, top] of [
+        [4, start, 0, 3, 80, 0], [5, end, offset, color, nextX, y],
+      ] as const) {
+        blocks.push(block({
+          type: "sceneGlyphItem", parentId: crdt(2),
+          item: envelope(i, {
+            start: from, length: text.length, color: pen, text,
+            rectangles: [{ x, y: top, w: 100, h: 20 }],
+          }),
+        }));
+      }
+      const [page] = parseAnnotations([await annotationFile(v6(blocks))], [qaID(3)]);
+      assert.deepEqual(page.quotes, [
+        { text: start, color: "yellow" },
+        { text: end, color: color === 5 ? "pink" : "yellow" },
+      ]);
+    }
   });
   await test("SVG is transparent and contains no book, scripts, remote assets or OCR", async () => {
     const svg = parseAnnotations([await annotationFile(v6())], [qaID(3)])[0]
-      .svg!;
+      .ink!.svg!;
     for (const forbidden of [
       "<image",
       "<rect",
@@ -117,7 +171,7 @@ async function main() {
     );
   });
   await test("Unresolved erasers and malformed scene hierarchies fail without inventing ink", async () => {
-    assert.throws(() => inkSvg([stroke, { ...stroke, tool: 6 }]), /eraser/);
+    assert.throws(() => renderInk([stroke, { ...stroke, tool: 6 }]), /eraser/);
     const blocks = sceneBlocks();
     blocks.push(
       block({
@@ -169,7 +223,10 @@ async function main() {
       [file, await annotationFile(v6())],
       [qaID(3)],
     )[0];
-    assert.equal(page.quotes.length, 1);
+    assert.deepEqual(page.quotes, [{ text: "A synthetic highlighted idea.", color: "yellow" }]);
+    const marked = highlightLines({ text: "</mark> ![[private]] <script>", color: "green" });
+    assert.match(marked, /^> <mark class="jacket-highlight jacket-highlight-green">[^<]+<\/mark>$/);
+    assert.doesNotMatch(marked, /!\[\[|<script>/);
     const quoted = quoteLines(
       '![[private]] <img src="https://example.test/a"> **bold**',
     );
@@ -258,6 +315,13 @@ async function main() {
       first.signature,
     );
     assert.equal(downloads, 1);
+    const oldSignature = await digest(
+      JSON.stringify(["folio-annotations-v5", [qaID(3)], [[file.id, file.hash]]]),
+    );
+    const upgraded = await cloud.annotations(item, [qaID(3)], oldSignature);
+    assert.equal(upgraded.unchanged, false);
+    assert.equal(upgraded.signature, first.signature);
+    assert.equal(downloads, 2);
   });
   await test("Cloud rejects altered/oversized annotation bytes before any note is touched", async () => {
     const file = await annotationFile(v6());
@@ -399,7 +463,7 @@ async function main() {
     const repository = new AnnotationRepository(app);
     assert.equal(await repository.sync(item, card as never, load), "updated");
     const managed = managedAnnotations(data.get(notePath)!);
-    assert.ok(managed.body.includes(quoteLines(literal)));
+    assert.ok(managed.body.includes(highlightLines({ text: literal })));
     assert.equal(await digest(managed.body), managed.state.bodyHash);
     assert.equal(await repository.sync(item, card as never, load), "unchanged");
   });
@@ -620,7 +684,7 @@ async function main() {
     assert.ok(content.includes("<!-- folio-annotations:start -->"));
   });
   await test("Eraser-only and empty residual strokes contain no visible ink", async () => {
-    assert.equal(inkSvg([{ ...stroke, tool: 6 }]), undefined);
+    assert.equal(renderInk([{ ...stroke, tool: 6 }]), undefined);
     const residual = v5();
     new DataView(residual.buffer).setInt32(51, 6, true);
     assert.deepEqual(
@@ -628,17 +692,17 @@ async function main() {
       [],
     );
     assert.equal(
-      inkSvg([
+      renderInk([
         { ...stroke, tool: 8 },
         { ...stroke, tool: 6, points: [] },
       ]),
       undefined,
     );
-    assert.equal(inkSvg([{ ...stroke, tool: 6, points: [] }]), undefined);
-    assert.throws(() => inkSvg([stroke, { ...stroke, tool: 6 }]), /eraser/);
+    assert.equal(renderInk([{ ...stroke, tool: 6, points: [] }]), undefined);
+    assert.throws(() => renderInk([stroke, { ...stroke, tool: 6 }]), /eraser/);
     assert.throws(
       () =>
-        inkSvg([
+        renderInk([
           { ...stroke, tool: 6, points: [{ ...stroke.points[0], x: NaN }] },
         ]),
       /coordinates/,
@@ -683,6 +747,35 @@ async function main() {
     }, "synthetic-token");
     await assert.rejects(() => cloud.annotations(item, pages), /limits/);
     assert.equal(downloads, 0);
+  });
+  await test("Colored quote text replaces marker images while handwriting stays inline", async () => {
+    const pages = [qaID(3), qaID(4), qaID(5)];
+    snapshot = {
+      signature: await digest("colored quote text"),
+      unchanged: false,
+      files: [
+        await annotationFile(v6Highlighter()),
+        await annotationFile(v6Highlighter(false), "rm", pages[1]),
+        await annotationFile(v6(), "rm", pages[2]),
+      ],
+    };
+    await new AnnotationRepository(app).sync(
+      { ...item, content: { ...item.content, pages } },
+      card as never,
+      load,
+    );
+    const { body, state } = managedAnnotations(data.get(notePath)!);
+    const [, withText, markerOnly, handwriting] = body.split(/^### Page \d+\n/m);
+    assert.match(
+      withText,
+      /^\n> <mark class="jacket-highlight jacket-highlight-yellow">A synthetic highlighted idea&#46;<\/mark>/,
+    );
+    assert.match(markerOnly, /Highlighted text is not available from reMarkable/);
+    assert.doesNotMatch(withText + markerOnly, /Highlighter marks|!\[\[/);
+    assert.match(handwriting, /^!\[\[/m);
+    for (const section of [withText, markerOnly, handwriting])
+      assert.match(section, /\n\n> \[!info\]- Source reference/);
+    assert.equal(state.assets.length, 1);
   });
   console.log(`${count} annotation tests passed`);
 }

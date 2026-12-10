@@ -223,10 +223,10 @@ export class ReadOnlyCloud {
       files.reduce((sum, f) => sum + f.size, 0) > 64 * 1024 * 1024
     )
       throw new Error("reMarkable annotations exceed the document limits.");
-    // Include order and parser version: reorder/delete/visibility changes invalidate the snapshot.
+    // Include page order and importer revision (parsing and generated Markdown).
     const signature = await digest(
       JSON.stringify([
-        "folio-annotations-v2",
+        "folio-annotations-v6",
         pageIDs,
         files.map((f) => [f.id, f.hash]),
       ]),
